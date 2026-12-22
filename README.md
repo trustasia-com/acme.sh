@@ -530,10 +530,26 @@ profile. Replace `example.com` with a domain managed by your configured
   -d example.com --keylength ec-256 --dns dns_ali
 ```
 
+#### ML-DSA domain keys / 使用 ML-DSA 域名密钥
+
+To request an MTC certificate with an ML-DSA domain key (`mldsa-44`, `mldsa-65`,
+or `mldsa-87`, requires OpenSSL 3.5+), pass `--keylength mldsa-44` (or `-k mldsa-44`).
+如需使用 ML-DSA 域名密钥（`mldsa-44`、`mldsa-65` 或 `mldsa-87`，需要 OpenSSL 3.5+）
+申请 MTC 证书，请传入 `--keylength mldsa-44`（或 `-k mldsa-44`）。
+
+```sh
+./acme.sh --issue --mtc-landmark --server https://mtc-ca.example/acme/directory \
+  -d example.com --keylength mldsa-44 --webroot /var/www/example.com
+```
+
 #### Output, renewal, and deployment / 输出、续期和部署
 
 With the default configuration, both ECC examples store their files under
 `~/.acme.sh/example.com_ecc/`. 默认配置下，以上两个 ECC 示例的文件都保存在此目录。
+ML-DSA certificates are stored under `~/.acme.sh/example.com_mldsa/`, and use
+`--mldsa` in place of `--ecc` for `--renew` and `--install-cert`.
+ML-DSA 证书保存在 `~/.acme.sh/example.com_mldsa/` 目录，执行 `--renew` 和
+`--install-cert` 时将 `--ecc` 替换为 `--mldsa`。
 
 | File / 文件 | Contents / 内容 |
 | --- | --- |
@@ -574,7 +590,7 @@ only to clients that recognize the corresponding landmark.
 
 ---
 
-### 1️⃣1️⃣ Issue Certificates of Different Key Types (ECC or RSA)
+### 1️⃣1️⃣ Issue Certificates of Different Key Types (ECC, RSA, or ML-DSA)
 
 Just set the `keylength` to a valid, supported value.
 
@@ -588,6 +604,9 @@ Just set the `keylength` to a valid, supported value.
 | `2048` | RSA 2048-bit |
 | `3072` | RSA 3072-bit |
 | `4096` | RSA 4096-bit |
+| `mldsa-44` | ML-DSA-44 (FIPS 204, requires OpenSSL 3.5+) |
+| `mldsa-65` | ML-DSA-65 (FIPS 204, requires OpenSSL 3.5+) |
+| `mldsa-87` | ML-DSA-87 (FIPS 204, requires OpenSSL 3.5+) |
 
 **Examples:**
 
@@ -595,6 +614,12 @@ Just set the `keylength` to a valid, supported value.
 
 ```bash
 acme.sh --issue -w /home/wwwroot/example.com -d example.com --keylength ec-384
+```
+
+#### Single domain with ML-DSA-44 certificate
+
+```bash
+acme.sh --issue -w /home/wwwroot/example.com -d example.com --keylength mldsa-44
 ```
 
 #### SAN multi domain with RSA4096 certificate
@@ -631,6 +656,12 @@ acme.sh --renew -d example.com --force
 
 ```sh
 acme.sh --renew -d example.com --force --ecc
+```
+
+**For ML-DSA cert:**
+
+```sh
+acme.sh --renew -d example.com --force --mldsa
 ```
 
 #### 📡 ACME Renewal Information (ARI) — RFC 9773

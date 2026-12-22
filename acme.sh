@@ -98,6 +98,7 @@ B64CONF_END="__ACME_BASE64__END_"
 
 ECC_SEP="_"
 ECC_SUFFIX="${ECC_SEP}ecc"
+MLDSA_SUFFIX="${ECC_SEP}mldsa"
 
 LOG_LEVEL_1=1
 LOG_LEVEL_2=2
@@ -1186,11 +1187,85 @@ _sign() {
 
 }
 
+#keylength -> OpenSSL algorithm name (ML-DSA-44|ML-DSA-65|ML-DSA-87)
+_getMldsaAlg() {
+  _ml_len="$(echo "$1" | _lower_case)"
+  case "$_ml_len" in
+  mldsa-44 | ml-dsa-44 | mldsa44)
+    echo "ML-DSA-44"
+    return 0
+    ;;
+  mldsa-65 | ml-dsa-65 | mldsa65)
+    echo "ML-DSA-65"
+    return 0
+    ;;
+  mldsa-87 | ml-dsa-87 | mldsa87)
+    echo "ML-DSA-87"
+    return 0
+    ;;
+  esac
+  return 1
+}
+
+#keylength -> canonical keylength (mldsa-44|mldsa-65|mldsa-87)
+_normalizeMldsaKeyLength() {
+  _ml_len="$(echo "$1" | _lower_case)"
+  case "$_ml_len" in
+  mldsa-44 | ml-dsa-44 | mldsa44)
+    echo "mldsa-44"
+    return 0
+    ;;
+  mldsa-65 | ml-dsa-65 | mldsa65)
+    echo "mldsa-65"
+    return 0
+    ;;
+  mldsa-87 | ml-dsa-87 | mldsa87)
+    echo "mldsa-87"
+    return 0
+    ;;
+  esac
+  return 1
+}
+
+#keylength or isMldsa flag (empty str => not mldsa)
+_isMldsaKey() {
+  _ml_arg="$1"
+
+  if [ -z "$_ml_arg" ]; then
+    return 1
+  fi
+
+  if [ "$_ml_arg" = "isMldsa" ] || [ "$_ml_arg" = "mldsa" ]; then
+    return 0
+  fi
+
+  _getMldsaAlg "$_ml_arg" >/dev/null 2>&1
+}
+
+#keyfile
+_isMldsaKeyFile() {
+  _ml_keyfile="$1"
+  if [ -z "$_ml_keyfile" ] || [ ! -f "$_ml_keyfile" ]; then
+    return 1
+  fi
+  _ml_pub="$(${ACME_OPENSSL_BIN:-openssl} pkey -in "$_ml_keyfile" -noout -text_pub 2>/dev/null | _head_n 1)"
+  case "$_ml_pub" in
+  "ML-DSA-44 Public-Key:"* | "ML-DSA-65 Public-Key:"* | "ML-DSA-87 Public-Key:"*)
+    return 0
+    ;;
+  esac
+  return 1
+}
+
 #keylength or isEcc flag (empty str => not ecc)
 _isEccKey() {
   _length="$1"
 
   if [ -z "$_length" ]; then
+    return 1
+  fi
+
+  if _isMldsaKey "$_length"; then
     return 1
   fi
 
@@ -1201,7 +1276,7 @@ _isEccKey() {
     [ "$_length" != "8192" ]
 }
 
-# _createkey  2048|ec-256   file
+# _createkey  2048|ec-256|mldsa-44   file
 _createkey() {
   length="$1"
   f="$2"
@@ -1250,7 +1325,27 @@ _createkey() {
     _new_key_file="1"
   fi
 
-  if _isEccKey "$length"; then
+  if _isMldsaKey "$length"; then
+    _mldsa_alg="$(_getMldsaAlg "$length")"
+    if [ -z "$_mldsa_alg" ]; then
+      _err "Unsupported ML-DSA key length: $length. Use mldsa-44, mldsa-65, or mldsa-87."
+      if [ "$_new_key_file" ]; then
+        rm -f "$f"
+      fi
+      return 1
+    fi
+    _debug "Using ML-DSA algorithm: $_mldsa_alg"
+    if _opkey="$(${ACME_OPENSSL_BIN:-openssl} genpkey -algorithm "$_mldsa_alg" 2>/dev/null)" && [ "$_opkey" ]; then
+      printf "%s\n" "$_opkey" >"$f"
+    else
+      _err "Error encountered for ML-DSA key algorithm $_mldsa_alg (requires OpenSSL 3.5 or later)."
+      #do not leave an empty file behind, or the next run would treat the key as existing
+      if [ "$_new_key_file" ]; then
+        rm -f "$f"
+      fi
+      return 1
+    fi
+  elif _isEccKey "$length"; then
     _debug "Using EC name: $eccname"
     if _opkey="$(${ACME_OPENSSL_BIN:-openssl} ecparam -name "$eccname" -noout -genkey 2>/dev/null)"; then
       echo "$_opkey" >"$f"
@@ -1406,16 +1501,21 @@ _createcsr() {
   _debug2 _csr_cn "$_csr_cn"
   if _contains "$(uname -a)" "MINGW"; then
     if _is_valid_cn "$_csr_cn"; then
-      ${ACME_OPENSSL_BIN:-openssl} req -new -sha256 -key "$csrkey" -subj "//CN=$_csr_cn" -config "$csrconf" -out "$csr"
+      _csr_subj="//CN=$_csr_cn"
     else
-      ${ACME_OPENSSL_BIN:-openssl} req -new -sha256 -key "$csrkey" -subj "//O=$PROJECT_NAME" -config "$csrconf" -out "$csr"
+      _csr_subj="//O=$PROJECT_NAME"
     fi
   else
     if _is_valid_cn "$_csr_cn"; then
-      ${ACME_OPENSSL_BIN:-openssl} req -new -sha256 -key "$csrkey" -subj "/CN=$_csr_cn" -config "$csrconf" -out "$csr"
+      _csr_subj="/CN=$_csr_cn"
     else
-      ${ACME_OPENSSL_BIN:-openssl} req -new -sha256 -key "$csrkey" -subj "/O=$PROJECT_NAME" -config "$csrconf" -out "$csr"
+      _csr_subj="/O=$PROJECT_NAME"
     fi
+  fi
+  if _isMldsaKeyFile "$csrkey"; then
+    ${ACME_OPENSSL_BIN:-openssl} req -new -key "$csrkey" -subj "$_csr_subj" -config "$csrconf" -out "$csr"
+  else
+    ${ACME_OPENSSL_BIN:-openssl} req -new -sha256 -key "$csrkey" -subj "$_csr_subj" -config "$csrconf" -out "$csr"
   fi
 }
 
@@ -1486,7 +1586,16 @@ _readKeyLengthFromCSR() {
 
   _outcsr="$(${ACME_OPENSSL_BIN:-openssl} req -noout -text -in "$_csrfile" -config /dev/null)"
   _debug2 _outcsr "$_outcsr"
-  if _contains "$_outcsr" "Public Key Algorithm: id-ecPublicKey"; then
+  if _contains "$_outcsr" "Public Key Algorithm: ML-DSA-44" || _contains "$_outcsr" "Public Key Algorithm: 2.16.840.1.101.3.4.3.17"; then
+    _debug "ML-DSA-44 CSR"
+    echo "mldsa-44"
+  elif _contains "$_outcsr" "Public Key Algorithm: ML-DSA-65" || _contains "$_outcsr" "Public Key Algorithm: 2.16.840.1.101.3.4.3.18"; then
+    _debug "ML-DSA-65 CSR"
+    echo "mldsa-65"
+  elif _contains "$_outcsr" "Public Key Algorithm: ML-DSA-87" || _contains "$_outcsr" "Public Key Algorithm: 2.16.840.1.101.3.4.3.19"; then
+    _debug "ML-DSA-87 CSR"
+    echo "mldsa-87"
+  elif _contains "$_outcsr" "Public Key Algorithm: id-ecPublicKey"; then
     _debug "ECC CSR"
     echo "$_outcsr" | tr "\t" " " | _egrep_o "^ *ASN1 OID:.*" | cut -d ':' -f 2 | tr -d ' '
   else
@@ -1604,7 +1713,7 @@ toPkcs() {
   domain="$1"
   pfxPassword="$2"
   if [ -z "$domain" ]; then
-    _usage "Usage: $PROJECT_ENTRY --to-pkcs12 --domain <domain.tld> [--password <password>] [--ecc]"
+    _usage "Usage: $PROJECT_ENTRY --to-pkcs12 --domain <domain.tld> [--password <password>] [--ecc|--mldsa]"
     return 1
   fi
 
@@ -1626,7 +1735,7 @@ toPkcs8() {
   pkcs8Password="$2"
 
   if [ -z "$domain" ]; then
-    _usage "Usage: $PROJECT_ENTRY --to-pkcs8 --domain <domain.tld> [--password <password>] [--ecc]"
+    _usage "Usage: $PROJECT_ENTRY --to-pkcs8 --domain <domain.tld> [--password <password>] [--ecc|--mldsa]"
     return 1
   fi
 
@@ -1664,6 +1773,11 @@ _create_account_key() {
     length="$DEFAULT_ACCOUNT_KEY_LENGTH"
   fi
 
+  if _isMldsaKey "$length"; then
+    _err "ML-DSA keys are not supported for ACME account keys. Use RSA or ECC for --accountkeylength."
+    return 1
+  fi
+
   _debug length "$length"
   _initpath
 
@@ -1698,6 +1812,8 @@ createDomainKey() {
   if [ -z "$_cdl" ]; then
     _debug "Using DEFAULT_DOMAIN_KEY_LENGTH=$DEFAULT_DOMAIN_KEY_LENGTH"
     _cdl="$DEFAULT_DOMAIN_KEY_LENGTH"
+  elif _norm_cdl="$(_normalizeMldsaKeyLength "$_cdl")"; then
+    _cdl="$_norm_cdl"
   fi
 
   _initpath "$domain" "$_cdl"
@@ -1728,7 +1844,7 @@ createDomainKey() {
 createCSR() {
   _info "Creating CSR"
   if [ -z "$1" ]; then
-    _usage "Usage: $PROJECT_ENTRY --create-csr --domain <domain.tld> [--domain <domain2.tld> ...] [--ecc]"
+    _usage "Usage: $PROJECT_ENTRY --create-csr --domain <domain.tld> [--domain <domain2.tld> ...] [--ecc|--mldsa]"
     return
   fi
 
@@ -3443,15 +3559,23 @@ _initpath() {
   if [ -z "$DOMAIN_PATH" ]; then
     domainhome="$CERT_HOME/$domain"
     domainhomeecc="$CERT_HOME/$domain$ECC_SUFFIX"
+    domainhomemldsa="$CERT_HOME/$domain$MLDSA_SUFFIX"
 
     DOMAIN_PATH="$domainhome"
 
-    if _isEccKey "$_ilength"; then
+    if _isMldsaKey "$_ilength"; then
+      DOMAIN_PATH="$domainhomemldsa"
+    elif _isEccKey "$_ilength"; then
       DOMAIN_PATH="$domainhomeecc"
     elif [ -z "$__SELECTED_RSA_KEY" ]; then
-      if [ ! -d "$domainhome" ] && [ -d "$domainhomeecc" ]; then
-        _info "The domain '$domain' seems to already have an ECC cert, let's use it."
-        DOMAIN_PATH="$domainhomeecc"
+      if [ ! -d "$domainhome" ]; then
+        if [ -d "$domainhomeecc" ]; then
+          _info "The domain '$domain' seems to already have an ECC cert, let's use it."
+          DOMAIN_PATH="$domainhomeecc"
+        elif [ -d "$domainhomemldsa" ]; then
+          _info "The domain '$domain' seems to already have an ML-DSA cert, let's use it."
+          DOMAIN_PATH="$domainhomemldsa"
+        fi
       fi
     fi
     _debug DOMAIN_PATH "$DOMAIN_PATH"
@@ -4482,6 +4606,10 @@ updateaccountkey() {
   fi
 
   _url="$ACME_KEY_CHANGE"
+  if _isMldsaKey "$_length"; then
+    _err "ML-DSA keys are not supported for ACME account keys. Use RSA or ECC for --accountkeylength."
+    return 1
+  fi
   if _createkey "$_length" "$ACCOUNT_KEY_PATH_NEW"; then
     _info "New account key creation OK."
   else
@@ -5262,6 +5390,9 @@ issue() {
   _debug _alt_domains "$_alt_domains"
 
   _key_length="$4"
+  if _norm_kl="$(_normalizeMldsaKeyLength "$_key_length")"; then
+    _key_length="$_norm_kl"
+  fi
   _real_cert="$5"
   _real_key="$6"
   _real_ca="$7"
@@ -5408,6 +5539,8 @@ issue() {
     _key=$(_readdomainconf Le_Keylength)
     if [ -z "$_key" ]; then
       _key=2048
+    elif _norm_saved_key="$(_normalizeMldsaKeyLength "$_key")"; then
+      _key="$_norm_saved_key"
     fi
     _debug "Read key length: $_key"
     if [ ! -f "$CERT_KEY_PATH" ] || [ "$_key_length" != "$_key" ] || [ "$Le_ForceNewDomainKey" = "1" ]; then
@@ -6530,7 +6663,7 @@ _split_cert_chain() {
 renew() {
   Le_Domain="$1"
   if [ -z "$Le_Domain" ]; then
-    _usage "Usage: $PROJECT_ENTRY --renew --domain <domain.tld> [--ecc] [--server server]"
+    _usage "Usage: $PROJECT_ENTRY --renew --domain <domain.tld> [--ecc|--mldsa] [--server server]"
     return 1
   fi
 
@@ -6830,9 +6963,13 @@ renewAll() {
     _d_ari="$di.ari"
     _debug _d_ari "$_d_ari"
     (
+      _isEcc=""
       if _endswith "$d" "$ECC_SUFFIX"; then
         _isEcc=$(echo "$d" | cut -d "$ECC_SEP" -f 2)
         d=$(echo "$d" | cut -d "$ECC_SEP" -f 1)
+      elif _endswith "$d" "$MLDSA_SUFFIX"; then
+        _isEcc="isMldsa"
+        d="${d%"$MLDSA_SUFFIX"}"
       fi
       renew "$d" "$_isEcc" "$_server"
       rc="$?"
@@ -7063,6 +7200,9 @@ list() {
         if _endswith "$d" "$ECC_SUFFIX"; then
           _isEcc="ecc"
           d=$(echo "$d" | cut -d "$ECC_SEP" -f 1)
+        elif _endswith "$d" "$MLDSA_SUFFIX"; then
+          _isEcc="mldsa"
+          d="${d%"$MLDSA_SUFFIX"}"
         fi
         DOMAIN_CONF="$di/$d.conf"
         if [ -f "$DOMAIN_CONF" ]; then
@@ -7212,7 +7352,7 @@ deploy() {
   _hooks="$2"
   _isEcc="$3"
   if [ -z "$_hooks" ]; then
-    _usage "Usage: $PROJECT_ENTRY --deploy --domain <domain.tld> --deploy-hook <hookname> [--ecc] "
+    _usage "Usage: $PROJECT_ENTRY --deploy --domain <domain.tld> --deploy-hook <hookname> [--ecc|--mldsa] "
     return 1
   fi
 
@@ -7240,7 +7380,7 @@ deploy() {
 installcert() {
   _main_domain="$1"
   if [ -z "$_main_domain" ]; then
-    _usage "Usage: $PROJECT_ENTRY --install-cert --domain <domain.tld> [--ecc] [--cert-file <file>] [--key-file <file>] [--ca-file <file>] [ --reloadcmd <command>] [--fullchain-file <file>]"
+    _usage "Usage: $PROJECT_ENTRY --install-cert --domain <domain.tld> [--ecc|--mldsa] [--cert-file <file>] [--key-file <file>] [--ca-file <file>] [ --reloadcmd <command>] [--fullchain-file <file>]"
     return 1
   fi
 
@@ -7655,7 +7795,7 @@ uninstallcronjob() {
 revoke() {
   Le_Domain="$1"
   if [ -z "$Le_Domain" ]; then
-    _usage "Usage: $PROJECT_ENTRY --revoke --domain <domain.tld> [--ecc]"
+    _usage "Usage: $PROJECT_ENTRY --revoke --domain <domain.tld> [--ecc|--mldsa]"
     return 1
   fi
 
@@ -7743,7 +7883,7 @@ revoke() {
 remove() {
   Le_Domain="$1"
   if [ -z "$Le_Domain" ]; then
-    _usage "Usage: $PROJECT_ENTRY --remove --domain <domain.tld> [--ecc]"
+    _usage "Usage: $PROJECT_ENTRY --remove --domain <domain.tld> [--ecc|--mldsa]"
     return 1
   fi
 
@@ -8615,7 +8755,7 @@ Parameters:
 
   --dnssleep <seconds>              The time in seconds to wait for all the txt records to propagate in dns api mode.
                                       It's not necessary to use this by default, $PROJECT_NAME polls dns status by DOH automatically.
-  -k, --keylength <bits>            Specifies the domain key length: 2048, 3072, 4096, 8192 or ec-256 (default), ec-384, ec-521.
+  -k, --keylength <bits>            Specifies the domain key length: 2048, 3072, 4096, 8192, ec-256 (default), ec-384, ec-521, or mldsa-44, mldsa-65, mldsa-87.
   -ak, --accountkeylength <bits>    Specifies the account key length: 2048, 3072, 4096, 8192 or ec-256 (default), ec-384, ec-521.
   --log [file]                      Specifies the log file. Defaults to \"$DEFAULT_LOG_FILE\" if argument is omitted.
   --log-level <1|2>                 Specifies the log level, default is $DEFAULT_LOG_LEVEL.
@@ -8676,6 +8816,8 @@ Parameters:
   --force-color                     Force output of color text. Useful for non-interactive use with the aha tool for HTML E-Mails.
   --ecc                             Specifies use of the ECC cert. Only valid for '--install-cert', '--renew', '--remove ', '--revoke',
                                       '--deploy', '--to-pkcs8', '--to-pkcs12' and '--create-csr'.
+  --mldsa                           Specifies use of the ML-DSA cert. Only valid for '--install-cert', '--renew', '--remove', '--revoke',
+                                      '--deploy', '--info', '--to-pkcs8', '--to-pkcs12' and '--create-csr'.
   --csr <file>                      Specifies the input csr.
   --pre-hook <command>              Command to be run before obtaining any certificates.
   --post-hook <command>             Command to be run after attempting to obtain/renew certificates. Runs regardless of whether obtain/renew succeeded or failed.
@@ -8977,6 +9119,7 @@ _process() {
   _webroot=""
   _challenge_alias=""
   _keylength="$DEFAULT_DOMAIN_KEY_LENGTH"
+  _keylength_explicit=""
   _accountkeylength="$DEFAULT_ACCOUNT_KEY_LENGTH"
   _cert_file=""
   _key_file=""
@@ -9001,6 +9144,7 @@ _process() {
   _nocron=""
   _noprofile=""
   _ecc=""
+  _mldsa=""
   _csr=""
   _pre_hook=""
   _post_hook=""
@@ -9303,8 +9447,11 @@ _process() {
       ;;
     --keylength | -k)
       _keylength="$2"
+      _keylength_explicit="1"
       shift
-      if [ "$_keylength" ] && ! _isEccKey "$_keylength"; then
+      if _norm_mldsa="$(_normalizeMldsaKeyLength "$_keylength")"; then
+        _keylength="$_norm_mldsa"
+      elif [ "$_keylength" ] && ! _isEccKey "$_keylength"; then
         export __SELECTED_RSA_KEY=1
       fi
       ;;
@@ -9431,6 +9578,9 @@ _process() {
       ;;
     --ecc)
       _ecc="isEcc"
+      ;;
+    --mldsa)
+      _mldsa="isMldsa"
       ;;
     --csr)
       _csr="$2"
@@ -9615,8 +9765,21 @@ _process() {
     shift 1
   done
 
+  if [ "$_ecc" ] && [ "$_mldsa" ]; then
+    _err "--ecc and --mldsa can not be used together."
+    return 1
+  fi
+  if [ "$_mldsa" ] && { [ "${_CMD}" = "issue" ] || [ "${_CMD}" = "createDomainKey" ]; } && ! _isMldsaKey "$_keylength"; then
+    _err "To generate an ML-DSA domain key, specify '--keylength mldsa-44', 'mldsa-65', or 'mldsa-87'."
+    return 1
+  fi
+  _cert_key_type="${_mldsa:-$_ecc}"
+  if [ -z "$_cert_key_type" ] && [ "$_keylength_explicit" ] && _isMldsaKey "$_keylength"; then
+    _cert_key_type="$_keylength"
+  fi
+
   if [ "$_server" ]; then
-    _selectServer "$_server" "${_ecc:-$_keylength}"
+    _selectServer "$_server" "${_cert_key_type:-$_keylength}"
     _server="$ACME_DIRECTORY"
   fi
 
@@ -9696,7 +9859,7 @@ _process() {
     issue "$_webroot" "$_domain" "$_altdomains" "$_keylength" "$_cert_file" "$_key_file" "$_ca_file" "$_reloadcmd" "$_fullchain_file" "$_pre_hook" "$_post_hook" "$_renew_hook" "$_local_address" "$_challenge_alias" "$_preferred_chain" "$_valid_from" "$_valid_to" "$_certificate_profile" "$_extended_key_usage"
     ;;
   deploy)
-    deploy "$_domain" "$_deploy_hook" "$_ecc"
+    deploy "$_domain" "$_deploy_hook" "$_cert_key_type"
     ;;
   signcsr)
     signcsr "$_csr" "$_webroot" "$_cert_file" "$_key_file" "$_ca_file" "$_reloadcmd" "$_fullchain_file" "$_pre_hook" "$_post_hook" "$_renew_hook" "$_local_address" "$_challenge_alias" "$_preferred_chain" "$_valid_from" "$_valid_to" "$_certificate_profile" "$_extended_key_usage"
@@ -9705,22 +9868,22 @@ _process() {
     showcsr "$_csr" "$_domain"
     ;;
   installcert)
-    installcert "$_domain" "$_cert_file" "$_key_file" "$_ca_file" "$_reloadcmd" "$_fullchain_file" "$_ecc"
+    installcert "$_domain" "$_cert_file" "$_key_file" "$_ca_file" "$_reloadcmd" "$_fullchain_file" "$_cert_key_type"
     ;;
   renew)
-    renew "$_domain" "$_ecc" "$_server"
+    renew "$_domain" "$_cert_key_type" "$_server"
     ;;
   renewAll)
     renewAll "$_stopRenewOnError" "$_server"
     ;;
   revoke)
-    revoke "$_domain" "$_ecc" "$_revoke_reason"
+    revoke "$_domain" "$_cert_key_type" "$_revoke_reason"
     ;;
   remove)
-    remove "$_domain" "$_ecc"
+    remove "$_domain" "$_cert_key_type"
     ;;
   deactivate)
-    deactivate "$_domain,$_altdomains"
+    deactivate "$_domain,$_altdomains" "$_cert_key_type"
     ;;
   registeraccount)
     registeraccount "$_accountkeylength" "$_eab_kid" "$_eab_hmac_key"
@@ -9741,16 +9904,16 @@ _process() {
     list "$_listraw" "$_domain"
     ;;
   info)
-    info "$_domain" "$_ecc"
+    info "$_domain" "$_cert_key_type"
     ;;
   installcronjob) installcronjob "$_confighome" ;;
   uninstallcronjob) uninstallcronjob ;;
   cron) cron ;;
   toPkcs)
-    toPkcs "$_domain" "$_password" "$_ecc"
+    toPkcs "$_domain" "$_password" "$_cert_key_type"
     ;;
   toPkcs8)
-    toPkcs8 "$_domain" "$_password" "$_ecc"
+    toPkcs8 "$_domain" "$_password" "$_cert_key_type"
     ;;
   createAccountKey)
     createAccountKey "$_accountkeylength"
@@ -9759,7 +9922,7 @@ _process() {
     createDomainKey "$_domain" "$_keylength"
     ;;
   createCSR)
-    createCSR "$_domain" "$_altdomains" "$_ecc" "$_extended_key_usage"
+    createCSR "$_domain" "$_altdomains" "$_cert_key_type" "$_extended_key_usage"
     ;;
   setnotify)
     setnotify "$_notify_hook" "$_notify_level" "$_notify_mode" "$_notify_source"
