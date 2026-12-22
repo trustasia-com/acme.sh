@@ -503,6 +503,12 @@ to an issue command:
 acme.sh --issue --mtc-landmark -d example.com --server <mtc-ca> --standalone
 ```
 
+To request an MTC certificate with an ML-DSA domain key (requires OpenSSL 3.5+):
+
+```sh
+acme.sh --issue --mtc-landmark -d example.com --server <mtc-ca> -k mldsa-44 --standalone
+```
+
 acme.sh requests the MTC certificate representation and keeps the regular
 certificate, CA, and full-chain output paths. If the CA offers an
 `acme-optional-alternate` Link, acme.sh also writes the landmark certificate to
@@ -512,7 +518,7 @@ setting is saved for subsequent renewals.
 
 ---
 
-### 1️⃣1️⃣ Issue Certificates of Different Key Types (ECC or RSA)
+### 1️⃣1️⃣ Issue Certificates of Different Key Types (ECC, RSA, or ML-DSA)
 
 Just set the `keylength` to a valid, supported value.
 
@@ -526,6 +532,9 @@ Just set the `keylength` to a valid, supported value.
 | `2048` | RSA 2048-bit |
 | `3072` | RSA 3072-bit |
 | `4096` | RSA 4096-bit |
+| `mldsa-44` | ML-DSA-44 (FIPS 204, requires OpenSSL 3.5+) |
+| `mldsa-65` | ML-DSA-65 (FIPS 204, requires OpenSSL 3.5+) |
+| `mldsa-87` | ML-DSA-87 (FIPS 204, requires OpenSSL 3.5+) |
 
 **Examples:**
 
@@ -533,6 +542,12 @@ Just set the `keylength` to a valid, supported value.
 
 ```bash
 acme.sh --issue -w /home/wwwroot/example.com -d example.com --keylength ec-384
+```
+
+#### Single domain with ML-DSA-44 certificate
+
+```bash
+acme.sh --issue -w /home/wwwroot/example.com -d example.com --keylength mldsa-44
 ```
 
 #### SAN multi domain with RSA4096 certificate
@@ -569,6 +584,12 @@ acme.sh --renew -d example.com --force
 
 ```sh
 acme.sh --renew -d example.com --force --ecc
+```
+
+**For ML-DSA cert:**
+
+```sh
+acme.sh --renew -d example.com --force --mldsa
 ```
 
 #### 📡 ACME Renewal Information (ARI) — RFC 9773
